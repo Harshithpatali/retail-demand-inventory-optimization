@@ -1,0 +1,152 @@
+name: expanded-research
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/download_m5_archive_from_r2.py"
+      - "scripts/run_calendar_covariate_ablation.py"
+      - "scripts/run_synthetic_censoring_stress.py"
+      - "scripts/write_research_expansion_report.py"
+      - "scripts/upload_research_expansion_to_r2.py"
+      - "docs/OPERATIONAL_VALIDATION_PROTOCOL.md"
+      - "configs/model_config.yaml"
+      - ".github/workflows/expanded-research.yml"
+permissions:
+  contents: read
+concurrency:
+  group: expanded-research
+  cancel-in-progress: false
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install research dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt matplotlib==3.9.3
+      - name: Download original M5 archive from Cloudflare R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: m5-retail-analytics
+          R2_ARCHIVE_KEY: raw/m5-forecasting-accuracy.zip
+        run: python -m scripts.download_m5_archive_from_r2
+      - name: Verify complete M5 source population
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import pandas as pd
+          p = Path("data/raw/sales_train_evaluation.csv")
+          if not p.exists():
+              p = Path("data/raw/sales_train_validation.csv")
+          if not p.exists():
+              raise SystemExit("M5 sales matrix is missing.")
+          head = pd.read_csv(p, nrows=0)
+          n = sum(1 for _ in pd.read_csv(p, usecols=["id"], chunksize=5000))
+          if n != 30490:
+              raise SystemExit(f"Expected 30,490 series, found {n}.")
+          if len([c for c in head.columns if c.startswith("d_")]) < 1900:
+              raise SystemExit("M5 daily history is unexpectedly short.")
+          print(f"Verified complete M5 matrix: {n:,} series.")
+          PY
+      - name: Phase 1 — full-population EDA
+        run: python -m scripts.run_full_population_eda
+      - name: Phase 1 — full-population 28-day model evaluation
+        run: python -m scripts.train_full_population_forecaster
+      - name: Rebuild curated detailed research panel
+        run: |
+          python -m scripts.prepare_data
+          python -m scripts.build_features
+      - name: Verify detailed panel scope
+        run: |
+          python - <<'PY'
+          import pandas as pd
+          p = pd.read_parquet("data/processed/forecast_features.parquet", columns=["id", "date"])
+          print("Detailed panel:", len(p), "rows;", p.id.nunique(), "series")
+          if p.id.nunique() != 200:
+              raise SystemExit(f"Expected the documented 200-series detailed panel, found {p.id.nunique()}.")
+          PY
+      - name: Phase 2 — eight-origin rolling refit benchmark
+        run: python -m scripts.run_rolling_backtest
+      - name: Phase 3 — known-calendar covariate ablation and lag-lineage audit
+        run: python -m scripts.run_calendar_covariate_ablation
+      - name: Phase 4 — synthetic censoring stress test
+        run: python -m scripts.run_synthetic_censoring_stress
+      - name: Detailed selected-panel fixed-origin benchmark
+        run: python -m scripts.run_data_science_completion
+      - name: Detailed interval calibration and inventory policy tuning
+        run: python -m scripts.run_research_quality_diagnostics
+      - name: Phase 5 — inventory cost and service sensitivity
+        run: python -m scripts.run_inventory_sensitivity
+      - name: Generate detailed research report
+        run: python -m scripts.write_data_science_report
+      - name: Generate expanded research report
+        run: python -m scripts.write_research_expansion_report
+      - name: Verify research outputs
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import json
+          import pandas as pd
+          required = [
+            "reports/eda/full_data/full_eda_summary.json",
+            "reports/full_population_forecasting/full_population_forecast_metrics.csv",
+            "reports/full_population_forecasting/forecast_run_metadata.json",
+            "reports/tables/rolling_origin_refit_by_fold.csv",
+            "reports/tables/rolling_origin_refit_summary.csv",
+            "reports/research_expansion/calendar_covariate_ablation_by_origin.csv",
+            "reports/research_expansion/calendar_covariate_ablation_summary.json",
+            "reports/research_expansion/synthetic_censoring_stress_summary.csv",
+            "reports/tables/inventory_sensitivity_summary.csv",
+            "reports/data_science_completion/DATA_SCIENCE_REPORT.md",
+            "reports/research_expansion/RESEARCH_EXPANSION_REPORT.md",
+            "docs/OPERATIONAL_VALIDATION_PROTOCOL.md",
+          ]
+          missing = [p for p in required if not Path(p).is_file() or Path(p).stat().st_size == 0]
+          if missing:
+              raise SystemExit(f"Missing/empty research outputs: {missing}")
+          meta = json.loads(Path(required[2]).read_text())
+          if meta.get("population_series") != 30490:
+              raise SystemExit("Full-population model metadata does not confirm 30,490 series.")
+          folds = pd.read_csv(required[3])
+          if folds.fold.nunique() != 8:
+              raise SystemExit(f"Expected 8 rolling origins, found {folds.fold.nunique()}.")
+          cov = pd.read_csv(required[5])
+          if cov.fold.nunique() != 8:
+              raise SystemExit("Calendar covariate ablation did not cover all 8 origins.")
+          print("Verified all research outputs; 30,490-series full-population track and 8-origin 200-series detailed track.")
+          PY
+      - name: Publish expanded research outputs to Cloudflare R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: m5-retail-analytics
+          R2_RESEARCH_PREFIX: reports/research_expansion
+        run: python -m scripts.upload_research_expansion_to_r2
+      - name: Upload research bundle as GitHub artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: retail-demand-expanded-research
+          path: |
+            reports/research_expansion/
+            reports/eda/full_data/
+            reports/full_population_forecasting/
+            reports/tables/rolling_origin_refit_*.csv
+            reports/tables/inventory_sensitivity_*.csv
+            reports/data_science_completion/
+            docs/OPERATIONAL_VALIDATION_PROTOCOL.md
+          if-no-files-found: error
+          retention-days: 90
