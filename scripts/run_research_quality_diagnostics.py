@@ -394,9 +394,17 @@ def build_inventory_tuning(folds, model_names):
         if cache_key not in safety_cache:
             pools = {}
             all_residuals = []
-            for fold in train_folds:
-                for old in fold["series"]:
-                    old_model = select_series_model(old["id"], train_folds, usable, series_by_fold)
+            for calibration_fold in train_folds:
+                selection_folds = [f for f in train_folds
+                                   if f["fold"] != calibration_fold["fold"]]
+                if not selection_folds:
+                    continue
+                for old in calibration_fold["series"]:
+                    # Cross-fit model selection: never choose a forecaster using
+                    # the same origin whose residual enters the safety buffer.
+                    old_model = select_series_model(
+                        old["id"], selection_folds, usable, series_by_fold
+                    )
                     a, p = cumulative_error(old, old_model, protection)
                     residual = a - p
                     pools.setdefault(demand_pattern(old), []).append(residual)
