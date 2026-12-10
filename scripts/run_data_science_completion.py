@@ -142,7 +142,7 @@ def fit_models(train):
             verbose=False, random_seed=SEED, thread_count=2, l2_leaf_reg=5,
         ),
     }
-    for alpha, label in ((0.10,"p10"),(0.50,"p50"),(0.90,"p90")):
+    for alpha, label in ((0.50,"p50"),):
         models[f"LightGBM_quantile_{label}"] = LGBMRegressor(
             objective="quantile", alpha=alpha, n_estimators=300,
             learning_rate=.035, num_leaves=31, min_child_samples=30,
@@ -239,7 +239,20 @@ def main():
                 continue
             y = future.demand.to_numpy(float)
             actuals.extend(y.tolist())
-            one_series = {"id": str(sid), "actual": y.tolist(), "history_mean": float(np.mean(hist[-365:])), "history_std": float(np.std(hist[-365:], ddof=1)) if len(hist[-365:]) > 1 else 0.0, "predictions": {}}
+            hist_tail = np.asarray(hist[-365:], float)
+            positive_hist = hist_tail[hist_tail > 0]
+            hist_mean = float(np.mean(hist_tail)) if len(hist_tail) else 0.0
+            hist_std = float(np.std(hist_tail, ddof=1)) if len(hist_tail) > 1 else 0.0
+            hist_adi = float(len(hist_tail) / len(positive_hist)) if len(positive_hist) else float("inf")
+            positive_mean = float(positive_hist.mean()) if len(positive_hist) else 0.0
+            hist_cv2 = float((positive_hist.std(ddof=1) / positive_mean) ** 2) if len(positive_hist) > 1 and positive_mean > 0 else 0.0
+            one_series = {
+                "id": str(sid), "actual": y.tolist(),
+                "history_mean": hist_mean, "history_std": hist_std,
+                "history_zero_fraction": float(np.mean(hist_tail == 0)) if len(hist_tail) else 1.0,
+                "history_adi": hist_adi, "history_cv2": hist_cv2,
+                "predictions": {}
+            }
             for name, model in models.items():
                 values = recursive_forecast(model,name,hist,static,test_dates)
                 per_model[name].extend(values.tolist())
@@ -310,11 +323,22 @@ def main():
         per_series=[]
         for s in latest["series"]:
             a=np.asarray(s["actual"],float); p=np.asarray(s["predictions"][model_name],float)
-            per_series.append({"actual_total":float(a.sum()),"forecast_total":float(p.sum()),
-                               "absolute_error":float(np.abs(a-p).sum())})
+            per_series.append({
+                "actual_total":float(a.sum()), "forecast_total":float(p.sum()),
+                "absolute_error":float(np.abs(a-p).sum()),
+                "history_zero_fraction":float(s.get("history_zero_fraction", 0.0)),
+                "history_adi":float(s.get("history_adi", np.inf)),
+                "history_cv2":float(s.get("history_cv2", np.inf)),
+            })
         seg=pd.DataFrame(per_series)
-        seg["demand_segment"]=pd.qcut(seg.actual_total.rank(method="first"),q=3,
-                                       labels=["low","medium","high"])
+        def pattern(r):
+            adi, cv2 = r.history_adi, r.history_cv2
+            if not np.isfinite(adi) or not np.isfinite(cv2): return "all_zero_history"
+            if adi <= 1.32 and cv2 <= 0.49: return "smooth"
+            if adi > 1.32 and cv2 <= 0.49: return "intermittent"
+            if adi <= 1.32 and cv2 > 0.49: return "erratic"
+            return "lumpy"
+        seg["demand_segment"] = seg.apply(pattern, axis=1)
         for label,g in seg.groupby("demand_segment",observed=True):
             segment_rows.append({"model":model_name,"demand_segment":str(label),
                 "series_count":int(len(g)),
