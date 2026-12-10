@@ -279,12 +279,21 @@ def build_residual_quantile_intervals(folds, model_names):
     # Compact model-level summary for the report.
     if rows:
         d = pd.DataFrame(rows)
-        d.groupby(["model", "nominal_coverage"], as_index=False).agg(
-            empirical_coverage=("empirical_coverage", "mean"),
-            mean_interval_width=("mean_interval_width", "mean"),
+        d = d.assign(
+            covered_observations=d.empirical_coverage * d.observations,
+            total_interval_width=d.mean_interval_width * d.observations,
+        )
+        summary = d.groupby(["model", "nominal_coverage"], as_index=False).agg(
+            covered_observations=("covered_observations", "sum"),
+            observations=("observations", "sum"),
+            total_interval_width=("total_interval_width", "sum"),
             segments=("demand_pattern", "nunique"),
             horizon_buckets=("horizon_bucket", "nunique"),
-        ).to_csv(OUT / "fixed_origin_interval_diagnostics.csv", index=False)
+        )
+        summary["empirical_coverage"] = summary.covered_observations / summary.observations
+        summary["mean_interval_width"] = summary.total_interval_width / summary.observations
+        summary.drop(columns=["covered_observations", "total_interval_width"]).to_csv(
+            OUT / "fixed_origin_interval_diagnostics.csv", index=False)
     else:
         pd.DataFrame(columns=["model", "nominal_coverage", "empirical_coverage",
                               "mean_interval_width"]).to_csv(
