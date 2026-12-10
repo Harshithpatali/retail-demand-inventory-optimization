@@ -346,33 +346,6 @@ def main():
                 "aggregate_bias":float((g.forecast_total-g.actual_total).sum()/max(g.actual_total.sum(),1e-9))})
     pd.DataFrame(residual_rows).to_csv(OUT/"residual_diagnostics.csv",index=False)
     pd.DataFrame(segment_rows).to_csv(OUT/"latest_origin_segment_metrics.csv",index=False)
-    # Paired bootstrap over SKU/store series; each series is one resampling unit.
-    comparison_rows=[]
-    point_names=[m for m in sorted(latest["series"][0]["predictions"])
-                 if "quantile_p10" not in m and "quantile_p90" not in m]
-    for candidate in point_names:
-        for reference in ("Moving_average_7","Seasonal_naive"):
-            deltas=[]
-            for item in latest["series"]:
-                a=np.asarray(item["actual"],float)
-                cp=np.asarray(item["predictions"][candidate],float)
-                rp=np.asarray(item["predictions"][reference],float)
-                denom=max(float(np.abs(a).sum()),1e-9)
-                deltas.append(float(np.abs(a-cp).sum()/denom-np.abs(a-rp).sum()/denom))
-            delta=np.asarray(deltas,float)
-            rng=np.random.default_rng(SEED)
-            draws=rng.integers(0,len(delta),size=(2000,len(delta)))
-            boot=delta[draws].mean(axis=1)*100
-            observed=float(delta.mean()*100)
-            low,high=np.quantile(boot,[.025,.975])
-            pvalue=min(1.0,2*min((1+np.count_nonzero(boot<=0))/2001,
-                                  (1+np.count_nonzero(boot>=0))/2001))
-            comparison_rows.append({"candidate":candidate,"reference":reference,
-                "series_count":len(delta),"mean_per_series_wape_delta_pp":observed,
-                "ci_95_low_pp":float(low),"ci_95_high_pp":float(high),
-                "bootstrap_sign_p_two_sided":float(pvalue),
-                "interpretation":"negative delta favours candidate"})
-    pd.DataFrame(comparison_rows).to_csv(OUT/"paired_series_bootstrap.csv",index=False)
     print(summary.sort_values(["horizon","WAPE"]).to_string(index=False))
 
 if __name__ == "__main__":
