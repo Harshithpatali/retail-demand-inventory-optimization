@@ -341,10 +341,10 @@ The experiment uses **fixed-origin recursive forecasts**: each forecast origin i
 
 Candidate methods include:
 - Statistical/intermittent-demand baselines: naive, seasonal naive, 7-day moving average, Croston SBA, TSB and ADIDA.
-- Machine-learning models: LightGBM squared-error, LightGBM Tweedie and CatBoost.
+- Machine-learning models: LightGBM squared-error, LightGBM Tweedie, XGBoost, CatBoost, LightGBM quantile regression (P10/P50/P90), and a two-stage hurdle model.
 - A two-stage hurdle model that estimates demand occurrence and positive demand size separately.
 
-The same workflow produces per-origin metrics, segment-level error, within-series residual autocorrelation, SHAP global feature attribution, empirical interval-coverage diagnostics calibrated from earlier origins, and a final-origin inventory replay. Inventory economics remain illustrative assumptions; the replay is not evidence of realized retailer savings.
+The same workflow produces per-origin metrics, paired item-store bootstrap comparisons, segment-level error, within-series residual autocorrelation, SHAP global feature attribution, quantile forecasts with earlier-origin residual calibration, empirical interval-coverage diagnostics, and a final-origin inventory replay. Inventory economics remain illustrative assumptions; the replay is not evidence of realized retailer savings.
 
 **Scope and interpretation:** the R2 feature artifact currently represents the detailed curated panel used by this repository's empirical workflow. The experiment reads and records its actual series count and row count; it must not be described as a full-population result unless the artifact metadata and row counts establish that it contains all 30,490 series. Future price/promotion/event information is not projected where it is unavailable at the forecast origin.
 
