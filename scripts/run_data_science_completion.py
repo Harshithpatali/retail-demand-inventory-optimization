@@ -1,0 +1,264 @@
+"""Fixed-origin, recursive multi-horizon retail forecasting benchmark.
+
+Scope: the curated feature panel in R2 (currently the repository's 200-series
+research panel). This experiment deliberately does not relabel it as the full
+30,490-series M5 population. All models share the same origins and forecast
+information set. Predictions for days 2..H use prior predictions, never
+realised future demand.
+"""
+from __future__ import annotations
+import gc
+import json
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from lightgbm import LGBMRegressor, LGBMClassifier
+from catboost import CatBoostRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import HistGradientBoostingRegressor
+
+from src.utils.config import ROOT, load_yaml
+
+DATA = ROOT / "data/processed/forecast_features.parquet"
+OUT = ROOT / "reports/data_science_completion"
+SEED = 42
+HORIZONS = (1, 7, 14, 28)
+BASE_FEATURES = [
+    "store_code", "item_code", "dept_code", "cat_code", "state_code",
+    "day_of_week", "week_of_year", "month", "quarter", "day_of_month",
+    "is_weekend", "event_flag", "snap_flag", "sell_price", "price_change_pct",
+]
+LAGS = (1, 7, 14, 28)
+ROLLS = (7, 14, 28)
+MODEL_FEATURES = BASE_FEATURES + [f"lag_{x}" for x in LAGS] + [
+    f"rolling_mean_{x}" for x in ROLLS
+] + [f"rolling_std_{x}" for x in ROLLS]
+
+def wape(y, p):
+    y, p = np.asarray(y, float), np.asarray(p, float)
+    return float(np.abs(y-p).sum() / max(np.abs(y).sum(), 1e-9))
+
+def bias(y, p):
+    y, p = np.asarray(y, float), np.asarray(p, float)
+    return float((p-y).sum() / max(np.abs(y).sum(), 1e-9))
+
+def metric_row(model, horizon, y, p):
+    return {
+        "model": model, "horizon": int(horizon), "observations": int(len(y)),
+        "MAE": float(mean_absolute_error(y, p)),
+        "RMSE": float(np.sqrt(mean_squared_error(y, p))),
+        "WAPE": wape(y, p), "bias": bias(y, p),
+    }
+
+def croston(history, alpha=0.1, sba=False):
+    y = np.maximum(np.asarray(history, float), 0)
+    nz = np.flatnonzero(y > 0)
+    if len(nz) == 0:
+        return 0.0
+    size = y[nz[0]]
+    interval = float(nz[0] + 1)
+    last = int(nz[0])
+    for t in nz[1:]:
+        gap = int(t-last)
+        size = alpha*y[t] + (1-alpha)*size
+        interval = alpha*gap + (1-alpha)*interval
+        last = int(t)
+    value = size/max(interval, 1e-9)
+    return value*(1-alpha/2) if sba else value
+
+def tsb(history, alpha=0.1, beta=0.1):
+    y = np.maximum(np.asarray(history, float), 0)
+    if len(y) == 0:
+        return 0.0
+    p = float(y[0] > 0)
+    z = float(y[0])
+    for value in y[1:]:
+        occurrence = float(value > 0)
+        p += beta*(occurrence-p)
+        if occurrence:
+            z += alpha*(value-z)
+    return max(0.0, p*z)
+
+def adida(history, horizon, bucket=7):
+    y = np.maximum(np.asarray(history, float), 0)
+    n = len(y)//bucket
+    if n < 2:
+        return np.full(horizon, y.mean() if len(y) else 0.0)
+    agg = y[-n*bucket:].reshape(n, bucket).sum(axis=1)
+    level = float(np.mean(agg[-min(4, len(agg)):]))/bucket
+    return np.full(horizon, max(0.0, level))
+
+def make_features(history, static, date):
+    row = dict(static)
+    row.update({
+        "day_of_week": date.dayofweek, "week_of_year": int(date.isocalendar().week),
+        "month": date.month, "quarter": date.quarter, "day_of_month": date.day,
+        "is_weekend": int(date.dayofweek >= 5),
+        "lag_1": history[-1] if len(history)>=1 else 0.0,
+        "lag_7": history[-7] if len(history)>=7 else 0.0,
+        "lag_14": history[-14] if len(history)>=14 else 0.0,
+        "lag_28": history[-28] if len(history)>=28 else 0.0,
+    })
+    for window in ROLLS:
+        vals = np.asarray(history[-window:], float)
+        row[f"rolling_mean_{window}"] = float(vals.mean()) if len(vals) else 0.0
+        row[f"rolling_std_{window}"] = float(vals.std(ddof=1)) if len(vals)>1 else 0.0
+    for col in BASE_FEATURES:
+        row.setdefault(col, 0.0)
+    return row
+
+def fit_models(train):
+    x = train[MODEL_FEATURES].replace([np.inf,-np.inf],np.nan).fillna(0)
+    y = train["demand"].clip(lower=0)
+    models = {
+        "LightGBM_squared_error": LGBMRegressor(
+            objective="regression", n_estimators=350, learning_rate=.035,
+            num_leaves=31, min_child_samples=30, reg_lambda=3.0,
+            subsample=.85, colsample_bytree=.85, random_state=SEED,
+            n_jobs=2, verbosity=-1,
+        ),
+        "LightGBM_tweedie": LGBMRegressor(
+            objective="tweedie", tweedie_variance_power=1.3,
+            n_estimators=350, learning_rate=.035, num_leaves=31,
+            min_child_samples=30, reg_lambda=3.0, random_state=SEED,
+            n_jobs=2, verbosity=-1,
+        ),
+        "CatBoost": CatBoostRegressor(
+            iterations=350, depth=8, learning_rate=.035, loss_function="RMSE",
+            verbose=False, random_seed=SEED, thread_count=2, l2_leaf_reg=5,
+        ),
+    }
+    fitted = {}
+    for name, model in models.items():
+        model.fit(x, y)
+        fitted[name] = model
+    # Two-stage hurdle model: occurrence probability x conditional positive size.
+    occurrence = LGBMClassifier(
+        n_estimators=250, learning_rate=.04, num_leaves=31,
+        min_child_samples=30, random_state=SEED, n_jobs=2, verbosity=-1,
+    )
+    occurrence.fit(x, (y > 0).astype(int))
+    positive = y > 0
+    size = LGBMRegressor(
+        objective="regression", n_estimators=250, learning_rate=.04,
+        num_leaves=31, min_child_samples=20, random_state=SEED,
+        n_jobs=2, verbosity=-1,
+    )
+    if positive.sum() >= 30:
+        size.fit(x.loc[positive], y.loc[positive])
+        fitted["Two_stage_occurrence_size"] = (occurrence, size)
+    return fitted
+
+def recursive_forecast(model, name, history, static, dates):
+    h = list(map(float, history))
+    rows = []
+    for date in dates:
+        row = make_features(h, static, date)
+        x = pd.DataFrame([row])[MODEL_FEATURES].replace([np.inf,-np.inf],np.nan).fillna(0)
+        if name == "Two_stage_occurrence_size":
+            occurrence, size = model
+            pred = float(occurrence.predict_proba(x)[0,1] * max(0.0,size.predict(x)[0]))
+        else:
+            pred = float(model.predict(x)[0])
+        pred = max(0.0, pred)
+        rows.append(pred)
+        h.append(pred)
+    return np.asarray(rows)
+
+def main():
+    if not DATA.is_file():
+        raise FileNotFoundError("Missing R2 feature panel. Run download_forecast_features_from_r2 first.")
+    OUT.mkdir(parents=True, exist_ok=True)
+    frame = pd.read_parquet(DATA)
+    required = {"id","date","demand",*BASE_FEATURES}
+    missing = required - set(frame.columns)
+    if missing:
+        raise ValueError(f"Feature panel missing columns: {sorted(missing)}")
+    frame["date"] = pd.to_datetime(frame["date"])
+    frame = frame.sort_values(["id","date"]).reset_index(drop=True)
+    # Require a common, complete date index for fair fixed-origin forecasts.
+    dates = pd.DatetimeIndex(sorted(frame.date.unique()))
+    if len(dates) < 500:
+        raise ValueError(f"Insufficient history for fixed-origin evaluation: {len(dates)} dates.")
+    cfg = load_yaml("model_config.yaml")
+    h = int(cfg.get("test_days",28))
+    n_origins = int(cfg.get("fixed_origin_count",4))
+    first = len(dates)-n_origins*h
+    if first < 365:
+        raise ValueError("Insufficient history for requested fixed-origin folds.")
+    origins = [first+i*h for i in range(n_origins)]
+    all_rows, pred_rows = [], []
+    for fold, origin_idx in enumerate(origins,1):
+        origin = dates[origin_idx]
+        train = frame[frame.date < origin].copy()
+        test_dates = dates[origin_idx:origin_idx+h]
+        test = frame[frame.date.isin(test_dates)].copy()
+        models = fit_models(train)
+        per_model = {name: [] for name in models}
+        baseline_preds = {name: [] for name in ("Naive","Seasonal_naive","Moving_average_7","Croston_SBA","TSB","ADIDA")}
+        actuals = []
+        for sid, group in train.groupby("id", sort=False, observed=True):
+            hist_frame = group.sort_values("date")
+            hist = hist_frame.demand.to_numpy(float)
+            static = {c: hist_frame[c].iloc[-1] for c in BASE_FEATURES if c in hist_frame}
+            future = test[test.id.eq(sid)].sort_values("date")
+            if len(future) != h:
+                continue
+            y = future.demand.to_numpy(float)
+            actuals.extend(y.tolist())
+            for name, model in models.items():
+                per_model[name].extend(recursive_forecast(model,name,hist,static,test_dates).tolist())
+            baseline_preds["Naive"].extend([hist[-1]]*h)
+            baseline_preds["Seasonal_naive"].extend([hist[-7+(i%7)] for i in range(h)])
+            baseline_preds["Moving_average_7"].extend([float(np.mean(hist[-7:]))]*h)
+            baseline_preds["Croston_SBA"].extend([croston(hist,sba=True)]*h)
+            baseline_preds["TSB"].extend([tsb(hist)]*h)
+            baseline_preds["ADIDA"].extend(adida(hist,h).tolist())
+            if sid == group.id.iloc[0]:
+                pass
+        y_all = np.asarray(actuals,float)
+        if len(y_all)==0:
+            raise RuntimeError(f"No complete series in fold {fold}.")
+        for name, values in {**per_model,**baseline_preds}.items():
+            p = np.asarray(values,float)
+            if len(p)!=len(y_all):
+                raise RuntimeError(f"Prediction alignment failed for {name}: {len(p)} != {len(y_all)}")
+            for horizon in HORIZONS:
+                if horizon>h: continue
+                # Evaluate cumulative horizons as a planning quantity, and day-wise
+                # forecasts through the requested horizon endpoint.
+                chunks_y=y_all.reshape(-1,h)[:,:horizon].sum(axis=1)
+                chunks_p=p.reshape(-1,h)[:,:horizon].sum(axis=1)
+                all_rows.append({"fold":fold,"origin":str(origin.date()),**metric_row(name,horizon,chunks_y,chunks_p)})
+        # Keep fold-level prediction distribution for interval and segment work.
+        pred_rows.append({"fold":fold,"origin":str(origin.date()),"actual":y_all.tolist(),
+                          "predictions":{k:np.asarray(v,float).tolist() for k,v in {**per_model,**baseline_preds}.items()}})
+        print(f"Fixed-origin fold {fold}/{n_origins}: origin={origin.date()} train_rows={len(train):,} scored={len(y_all):,}")
+        del models, train, test
+        gc.collect()
+    metrics = pd.DataFrame(all_rows)
+    metrics.to_csv(OUT/"fixed_origin_metrics_by_fold.csv",index=False)
+    summary = metrics.groupby(["model","horizon"],as_index=False).agg(
+        MAE=("MAE","mean"),RMSE=("RMSE","mean"),WAPE=("WAPE","mean"),
+        bias=("bias","mean"),folds=("fold","nunique"),
+    )
+    summary.to_csv(OUT/"fixed_origin_model_comparison.csv",index=False)
+    (OUT/"fixed_origin_metadata.json").write_text(json.dumps({
+        "scope":"R2 curated forecasting feature panel; not the full M5 population unless source metadata confirms it",
+        "series":int(frame.id.nunique()),"rows":int(len(frame)),"dates":int(len(dates)),
+        "horizon_days":h,"origins":n_origins,"forecast_mode":"fixed-origin recursive; future actual demand is never fed back",
+        "features":MODEL_FEATURES,"models":sorted(metrics.model.unique().tolist()),
+        "limitations":["Only series with a complete H-day test block are scored.",
+                       "The panel may be selected and is not asserted to represent all M5 series.",
+                       "Future price, event and promotion covariates are not projected."],
+    },indent=2))
+    # Residual/segment diagnostics on the latest fixed-origin fold, model agnostic
+    # summary is intentionally separate from the model-selection table.
+    print(summary.sort_values(["horizon","WAPE"]).to_string(index=False))
+
+if __name__ == "__main__":
+    warnings.filterwarnings("ignore", category=UserWarning)
+    main()
