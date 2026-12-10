@@ -7,7 +7,7 @@ from botocore.config import Config
 
 ROOT = Path(__file__).resolve().parents[1]
 BUCKET = os.getenv("R2_BUCKET", "m5-retail-analytics")
-KEY = os.getenv("R2_FEATURES_KEY", "processed/forecast_features.parquet")
+KEY = os.getenv("R2_FEATURES_KEY", "processed/processed/forecast_features.parquet")
 DEST = ROOT / "data/processed/forecast_features.parquet"
 
 def main() -> None:
