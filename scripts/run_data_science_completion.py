@@ -210,7 +210,7 @@ def main():
                 continue
             y = future.demand.to_numpy(float)
             actuals.extend(y.tolist())
-            one_series = {"id": str(sid), "actual": y.tolist(), "predictions": {}}
+            one_series = {"id": str(sid), "actual": y.tolist(), "history_mean": float(np.mean(hist[-365:])), "history_std": float(np.std(hist[-365:], ddof=1)) if len(hist[-365:]) > 1 else 0.0, "predictions": {}}
             for name, model in models.items():
                 values = recursive_forecast(model,name,hist,static,test_dates)
                 per_model[name].extend(values.tolist())
