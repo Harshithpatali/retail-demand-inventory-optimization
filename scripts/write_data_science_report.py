@@ -46,7 +46,7 @@ def main():
         "## Why pooled WAPE and per-series comparisons differ",
         "The pooled leaderboard uses cumulative horizon totals: absolute error between each series' total actual demand and total forecast, summed across series and divided by total actual demand. The macro metric gives each series equal weight. They answer different questions: portfolio-volume accuracy versus typical item-store accuracy.",
         "",
-        "The earlier bootstrap used the sum of daily absolute errors and therefore did not match the cumulative-total leaderboard estimand. The corrected paired bootstrap below computes per-series WAPE on cumulative totals, averages each series across origins, and resamples item-store series.",
+        "The earlier bootstrap used the sum of daily absolute errors and therefore did not match the cumulative-total leaderboard estimand. The corrected paired bootstrap resamples item-store series and recomputes the pooled cumulative WAPE ratio inside every resample (micro interval); it also reports a separate equal-weight macro per-series interval. Each series is first averaged across origins.",
         "",
         "### Matched cumulative-total paired bootstrap — 28 days",
         "Negative candidate-minus-reference deltas favour the candidate. Confidence intervals describe variation across this selected panel, not population-level uncertainty.",
