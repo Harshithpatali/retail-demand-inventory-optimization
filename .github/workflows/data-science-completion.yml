@@ -70,7 +70,6 @@ jobs:
             "fixed_origin_metadata.json",
             "residual_diagnostics.csv",
             "latest_origin_segment_metrics.csv",
-            "paired_series_bootstrap.csv",
             "paired_series_bootstrap_cumulative.csv",
             "aggregate_macro_consistency.csv",
             "per_series_cumulative_metrics.csv",
