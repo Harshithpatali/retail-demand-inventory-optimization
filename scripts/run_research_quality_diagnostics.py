@@ -121,7 +121,8 @@ def build_model_diagnostics(folds):
                     per_series_rows.append({
                         "fold": fold["fold"], "origin": fold["origin"], "horizon": horizon,
                         "id": s["id"], "model": model, "actual_total": a_total,
-                        "predicted_total": p_total, "series_wape": series_wape,
+                        "predicted_total": p_total, "absolute_total_error": abs_error,
+                        "series_wape": series_wape,
                         "pattern": s["_pattern"], "historical_volume_segment": s["_scale"],
                     })
             d = pd.DataFrame(rows)
