@@ -94,6 +94,9 @@ def adida(history, horizon, bucket=7):
 
 def make_features(history, static, date):
     row = dict(static)
+    # Future events/SNAP are unknown at a fixed origin; do not carry past flags forward.
+    row["event_flag"] = 0
+    row["snap_flag"] = 0
     row.update({
         "day_of_week": date.dayofweek, "week_of_year": int(date.isocalendar().week),
         "month": date.month, "quarter": date.quarter, "day_of_month": date.day,
