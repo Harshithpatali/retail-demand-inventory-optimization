@@ -50,7 +50,7 @@ def demand_pattern(series):
     zero_share = float(series.get("history_zero_fraction", 0.0))
     adi = float(series.get("history_adi", np.inf))
     cv2 = float(series.get("history_cv2", np.inf))
-    if not np.isfinite(adi) or not np.isfinite(cv2):
+    if zero_share >= 0.999999 or not np.isfinite(adi) or not np.isfinite(cv2):
         return "all_zero_history"
     if adi <= 1.32 and cv2 <= 0.49:
         return "smooth"
@@ -323,27 +323,26 @@ def build_inventory_tuning(folds, model_names):
     def make_selection(train_folds, series_id):
         return select_series_model(series_id, train_folds, usable)
 
+    safety_cache = {}
     def safety_for(series, model, train_folds, protection, service):
         pattern = demand_pattern(series)
-        residuals = []
-        for fold in train_folds:
-            old = next((x for x in fold["series"] if x["id"] == series["id"]), None)
-            if old is not None:
-                a, p = cumulative_error(old, model, protection)
-                residuals.append(a - p)
-        # With only a few observations per item, calibrate by historical
-        # demand pattern across all available development series.
-        if len(residuals) < 10:
-            residuals = []
+        fold_key = tuple(f["fold"] for f in train_folds)
+        cache_key = (fold_key, protection, service)
+        if cache_key not in safety_cache:
+            pools = {}
+            all_residuals = []
             for fold in train_folds:
                 for old in fold["series"]:
-                    if demand_pattern(old) == pattern:
-                        a, p = cumulative_error(old, model, protection)
-                        residuals.append(a - p)
+                    old_model = select_series_model(old["id"], train_folds, usable)
+                    a, p = cumulative_error(old, old_model, protection)
+                    residual = a - p
+                    pools.setdefault(demand_pattern(old), []).append(residual)
+                    all_residuals.append(residual)
+            safety_cache[cache_key] = (pools, all_residuals)
+        pools, all_residuals = safety_cache[cache_key]
+        residuals = pools.get(pattern, [])
         if len(residuals) < 10:
-            residuals = [cumulative_error(old, model, protection)[0] -
-                         cumulative_error(old, model, protection)[1]
-                         for fold in train_folds for old in fold["series"]]
+            residuals = all_residuals
         return max(0.0, percentile_higher(residuals, service))
 
     def replay(series, model, fold, lead, review, service, costs, train_folds):
