@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - "scripts/run_data_science_completion.py"
-      - "scripts/run_fixed_origin_uncertainty_inventory.py"
+      - "scripts/run_research_quality_diagnostics.py"
       - "scripts/download_forecast_features_from_r2.py"
       - "scripts/upload_data_science_reports_to_r2.py"
       - "scripts/write_data_science_report.py"
@@ -53,8 +53,8 @@ jobs:
           PY
       - name: Run fixed-origin multi-horizon model benchmark
         run: python -m scripts.run_data_science_completion
-      - name: Run uncertainty and untouched inventory replay
-        run: python -m scripts.run_fixed_origin_uncertainty_inventory
+      - name: Run matched-estimand diagnostics, residual-quantile intervals and inventory policy tuning
+        run: python -m scripts.run_research_quality_diagnostics
       - name: Generate recruiter-readable research report
         run: python -m scripts.write_data_science_report
       - name: Verify all research outputs
@@ -71,8 +71,17 @@ jobs:
             "residual_diagnostics.csv",
             "latest_origin_segment_metrics.csv",
             "paired_series_bootstrap.csv",
+            "paired_series_bootstrap_cumulative.csv",
+            "aggregate_macro_consistency.csv",
+            "per_series_cumulative_metrics.csv",
+            "model_selection_stability.csv",
+            "model_rank_stability.csv",
+            "segment_model_metrics.csv",
             "shap_global_feature_importance.csv",
             "fixed_origin_interval_diagnostics.csv",
+            "interval_coverage_by_segment.csv",
+            "inventory_policy_tuning.csv",
+            "inventory_policy_development_grid.csv",
             "fixed_origin_inventory_replay_by_series.csv",
             "fixed_origin_inventory_replay_summary.csv",
             "DATA_SCIENCE_REPORT.md",
@@ -83,7 +92,21 @@ jobs:
           m = pd.read_csv(root/"fixed_origin_model_comparison.csv")
           if m.empty or not {1,7,14,28}.issubset(set(m.horizon.astype(int))):
               raise SystemExit("Expected metrics for cumulative horizons 1, 7, 14 and 28.")
+          b = pd.read_csv(root/"paired_series_bootstrap_cumulative.csv")
+          if b.empty or not {1,7,14,28}.issubset(set(b.horizon.astype(int))):
+              raise SystemExit("Matched-estimand bootstrap is missing one or more horizons.")
+          s = pd.read_csv(root/"segment_model_metrics.csv")
+          if s.empty or not {"smooth","intermittent","erratic","lumpy"}.intersection(set(s.segment)):
+              raise SystemExit("Historical demand-pattern segment metrics are missing.")
+          q = pd.read_csv(root/"interval_coverage_by_segment.csv")
+          if q.empty:
+              raise SystemExit("Segment-level interval diagnostics are missing.")
+          p = pd.read_csv(root/"inventory_policy_tuning.csv")
+          if p.empty or p.scenario.nunique() < 3:
+              raise SystemExit("Inventory sensitivity tuning did not evaluate all cost scenarios.")
           print(m.sort_values(["horizon","WAPE"]).to_string(index=False))
+          print("Matched bootstrap rows:", len(b), "segment rows:", len(s),
+                "interval rows:", len(q), "inventory scenarios:", p.scenario.nunique())
           PY
       - name: Publish experiment results to R2
         env:
