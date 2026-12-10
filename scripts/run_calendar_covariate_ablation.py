@@ -146,9 +146,6 @@ def main() -> None:
         "history_only_features": HISTORY_ONLY,
         "calendar_known_features_added": ["event_flag", "snap_flag"],
         "excluded_as_not_proven_future_known": ["sell_price", "price_change_pct"],
-        "pooled_history_only_WAPE": wape(
-            np.concatenate([np.array([])]), np.array([])
-        ) if False else float("nan"),
         "macro_series_WAPE_delta_calendar_minus_history_pp": float(delta.mean() * 100) if len(delta) else None,
         "macro_series_delta_bootstrap_95ci_pp": [
             float(np.quantile(boot, 0.025)), float(np.quantile(boot, 0.975))
