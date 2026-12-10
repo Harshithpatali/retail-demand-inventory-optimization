@@ -1,58 +1,100 @@
-"""Render a recruiter-readable research report from completed experiment tables."""
+"""Render a research report from fixed-origin, matched-estimand diagnostics."""
 from pathlib import Path
 import pandas as pd
 
-ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/"reports/data_science_completion"
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "reports/data_science_completion"
+
 
 def table(frame):
     return frame.to_markdown(index=False)
 
+
 def main():
-    metrics=pd.read_csv(OUT/"fixed_origin_model_comparison.csv")
-    meta=pd.read_json(OUT/"fixed_origin_metadata.json",typ="series")
-    intervals=pd.read_csv(OUT/"fixed_origin_interval_diagnostics.csv")
-    inventory=pd.read_csv(OUT/"fixed_origin_inventory_replay_summary.csv")
-    paired=pd.read_csv(OUT/"paired_series_bootstrap.csv")
-    shap=pd.read_csv(OUT/"shap_global_feature_importance.csv").head(15)
-    residual=pd.read_csv(OUT/"residual_diagnostics.csv")
-    lines=[
-        "# Retail demand forecasting — Data Science completion report","",
-        f"**Panel scope:** {int(meta['series']):,} item-store series and {int(meta['rows']):,} rows across {int(meta['dates']):,} dates.",
-        f"**Evaluation:** {int(meta['origins'])} chronological fixed origins; {int(meta['horizon_days'])}-day recursive forecast; future actual demand is never fed back.",
+    metrics = pd.read_csv(OUT / "fixed_origin_model_comparison.csv")
+    meta = pd.read_json(OUT / "fixed_origin_metadata.json", typ="series")
+    paired = pd.read_csv(OUT / "paired_series_bootstrap_cumulative.csv")
+    consistency = pd.read_csv(OUT / "aggregate_macro_consistency.csv")
+    stability = pd.read_csv(OUT / "model_selection_stability.csv")
+    ranks = pd.read_csv(OUT / "model_rank_stability.csv")
+    segments = pd.read_csv(OUT / "segment_model_metrics.csv")
+    intervals = pd.read_csv(OUT / "fixed_origin_interval_diagnostics.csv")
+    interval_segments = pd.read_csv(OUT / "interval_coverage_by_segment.csv")
+    inventory = pd.read_csv(OUT / "fixed_origin_inventory_replay_summary.csv")
+    tuning = pd.read_csv(OUT / "inventory_policy_tuning.csv")
+    shap = pd.read_csv(OUT / "shap_global_feature_importance.csv").head(15)
+    residual = pd.read_csv(OUT / "residual_diagnostics.csv")
+
+    paired_28 = paired[paired.horizon == 28].sort_values(
+        ["reference", "mean_per_series_cumulative_WAPE_delta_pp"]
+    )
+    consistency_28 = consistency[consistency.horizon == 28].sort_values(
+        ["fold", "micro_cumulative_WAPE"]
+    )
+    segment_28 = segments[segments.horizon == 28].sort_values(
+        ["segment_type", "segment", "micro_cumulative_WAPE"]
+    )
+    interval_90 = interval_segments[interval_segments.nominal_coverage == .90]
+
+    lines = [
+        "# Retail demand forecasting — research-quality evaluation", "",
+        f"**Panel scope:** {int(meta['series']):,} item-store series; {int(meta['rows']):,} rows; {int(meta['dates']):,} dates.",
+        f"**Evaluation:** {int(meta['origins'])} chronological fixed origins; {int(meta['horizon_days'])}-day recursive forecasts; future actual demand is never fed back.",
         "",
-        "> This is the R2 curated research panel. Do not generalise these results to all 30,490 M5 series unless the downloaded artifact is verified to contain the complete population.",
+        "> The detailed experiment uses the R2 curated 200-series panel. Its results must not be generalized to the full 30,490-series M5 population.",
         "",
-        "## Model comparison",
-        "Metrics are averaged across chronological origins. Horizon metrics are cumulative demand totals over the first N days after each forecast origin.",
-        "",table(metrics.sort_values(["horizon","WAPE"])),"",
-        "## Paired item-store bootstrap",
-        "Negative WAPE differences favour the candidate. Resampling unit is the item-store series; the intervals quantify uncertainty across this curated panel.",
-        "",table(paired),"",
-        "## Quantile forecast calibration",
-        "Coverage is empirical on the final chronological origin after calibration on earlier origins; it is not a distribution-free guarantee under arbitrary temporal drift.",
-        "",table(intervals),"",
-        "## Residual diagnostics","",table(residual),"",
-        "## SHAP global feature attribution","",table(shap),"",
-        "## Inventory replay",
-        "All holding, ordering and stockout costs are illustrative assumptions. This is a historical simulation, not realized retailer savings.",
-        "",table(inventory),"",
+        "## Why pooled WAPE and per-series comparisons differ",
+        "The pooled leaderboard uses cumulative horizon totals: absolute error between each series' total actual demand and total forecast, summed across series and divided by total actual demand. The macro metric gives each series equal weight. They answer different questions: portfolio-volume accuracy versus typical item-store accuracy.",
+        "",
+        "The earlier bootstrap used the sum of daily absolute errors and therefore did not match the cumulative-total leaderboard estimand. The corrected paired bootstrap below computes per-series WAPE on cumulative totals, averages each series across origins, and resamples item-store series.",
+        "",
+        "### Matched cumulative-total paired bootstrap — 28 days",
+        "Negative candidate-minus-reference deltas favour the candidate. Confidence intervals describe variation across this selected panel, not population-level uncertainty.",
+        "", table(paired_28), "",
+        "### Micro versus macro performance by origin",
+        "", table(consistency_28), "",
+        "## Model selection stability",
+        "Origin winners and average ranks show whether a single model is consistently best. Do not promote a model based on a small aggregate difference alone.",
+        "", table(stability), "", table(ranks), "",
+        "## Historical demand-segment performance",
+        "Demand-pattern segments use only pre-origin history: ADI and positive-demand CV-squared thresholds (smooth, intermittent, erratic, lumpy). Volume terciles are also defined from historical mean demand. No future test-period demand is used to assign segments.",
+        "", table(segment_28), "",
+        "## Residual-quantile prediction intervals",
+        "The recursively forecast P10/P90 models were removed: one-step quantile regressors recursively fed their own quantile predictions into lag features and produced unstable multi-step paths. The interval method now estimates signed residual quantiles by forecast day and historical demand pattern using prior origins only, clips the lower bound at zero, and evaluates on the final untouched origin.",
+        "",
+        "### Overall interval summary",
+        "", table(intervals), "",
+        "### 90% interval coverage by demand pattern and horizon bucket",
+        "", table(interval_90), "",
+        "Coverage is empirical on one final chronological origin. Three calibration origins are a small sample; these intervals are not a guarantee under arbitrary distribution shift.",
+        "",
+        "## Inventory policy tuning",
+        "The policy grid is selected on the first three origins and evaluated on the final origin. Forecaster choice is cross-fitted during development and selected using development origins for the final replay. The policy grid varies lead time, review period and target service level. Economic costs are illustrative, not retailer-provided.",
+        "", table(tuning), "",
+        "### Final untouched inventory replay",
+        "", table(inventory), "",
+        "A lower simulated cost is conditional on the assumed cost ratios and deterministic lead/review setup. Report service, stockout, holding and cost trade-offs together; do not describe this as realized savings.",
+        "",
+        "## Residual diagnostics", "", table(residual), "",
+        "## SHAP global feature attribution", "", table(shap), "",
         "## Interpretation and limitations",
-        "- Select a model separately by forecast horizon and demand segment; do not assume one global winner.",
-        "- The detailed research panel may be selected and is not necessarily representative of the full M5 population.",
+        "- The aggregate and macro metrics are intentionally both reported; they should not be substituted for one another.",
+        "- Model rankings may change by horizon, demand pattern, volume segment and origin.",
+        "- Historical demand-pattern classification uses ADI <=/> 1.32 and positive-demand CV-squared <=/> 0.49; it is a diagnostic segmentation, not a claim that these classes are universally optimal.",
         "- Future event, promotion and price effects are not projected when unavailable at the forecast origin.",
         "- Sales are not latent unconstrained demand; stockouts can be indistinguishable from zero demand.",
-        "- The inventory replay uses simplified deterministic lead times, a fixed review cycle and assumed cost parameters.",
-        "- Quantile calibration uses earlier rolling-origin residuals; distribution shift can invalidate historical coverage.",
-        "- The project is a portfolio research prototype, not a production replenishment system.",
+        "- Inventory lead times are deterministic, the simulation horizon is short, and cost assumptions are hypothetical.",
+        "- Only 200 selected series were used in this detailed experiment. Full-population claims require a separate full-population experiment.",
         "",
         "## Reproducibility",
-        "Source code: scripts/run_data_science_completion.py and scripts/run_fixed_origin_uncertainty_inventory.py.",
+        "Benchmark: scripts/run_data_science_completion.py.",
+        "Research diagnostics, interval calibration and policy tuning: scripts/run_research_quality_diagnostics.py.",
         "Workflow: .github/workflows/data-science-completion.yml.",
-        "Outputs are saved in this directory and uploaded to Cloudflare R2 under reports/data_science_completion/.",
+        "All research tables and this report are uploaded to Cloudflare R2 under reports/data_science_completion/.",
     ]
-    (OUT/"DATA_SCIENCE_REPORT.md").write_text("\n".join(lines)+"\n",encoding="utf-8")
-    print("Wrote",OUT/"DATA_SCIENCE_REPORT.md")
+    (OUT / "DATA_SCIENCE_REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("Wrote", OUT / "DATA_SCIENCE_REPORT.md")
 
-if __name__=="__main__":
+
+if __name__ == "__main__":
     main()
