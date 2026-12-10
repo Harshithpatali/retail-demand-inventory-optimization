@@ -25,7 +25,7 @@ def main():
     model_names=sorted(final["series"][0]["predictions"])
     point_model_names=[m for m in model_names if not ("quantile_p10" in m or "quantile_p90" in m)]
     interval_rows=[]
-    for model in model_names:
+    for model in point_model_names:
         for nominal in (0.80,0.90,0.95):
             residuals_by_day={day:[] for day in range(28)}
             for fold in calibration:
