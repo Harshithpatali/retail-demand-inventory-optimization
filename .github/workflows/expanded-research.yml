@@ -9,6 +9,7 @@ on:
       - "scripts/run_synthetic_censoring_stress.py"
       - "scripts/write_research_expansion_report.py"
       - "scripts/upload_research_expansion_to_r2.py"
+      - "scripts/train_full_population_forecaster.py"
       - "docs/OPERATIONAL_VALIDATION_PROTOCOL.md"
       - "configs/model_config.yaml"
       - ".github/workflows/expanded-research.yml"
