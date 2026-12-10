@@ -135,6 +135,12 @@ def fit_models(train):
             verbose=False, random_seed=SEED, thread_count=2, l2_leaf_reg=5,
         ),
     }
+    for alpha, label in ((0.10,"p10"),(0.50,"p50"),(0.90,"p90")):
+        models[f"LightGBM_quantile_{label}"] = LGBMRegressor(
+            objective="quantile", alpha=alpha, n_estimators=300,
+            learning_rate=.035, num_leaves=31, min_child_samples=30,
+            reg_lambda=3.0, random_state=SEED, n_jobs=2, verbosity=-1,
+        )
     fitted = {}
     for name, model in models.items():
         model.fit(x, y)
