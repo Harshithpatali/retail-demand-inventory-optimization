@@ -171,26 +171,63 @@ def build_model_diagnostics(folds):
     pd.DataFrame(per_series_rows).to_csv(OUT / "per_series_cumulative_metrics.csv", index=False)
     pd.DataFrame(stability_rows).to_csv(OUT / "model_selection_stability.csv", index=False)
 
-    # Bootstrap the same per-series cumulative-horizon WAPE estimand as the
-    # aggregate leaderboard, averaging each series across all origins first.
+    # Paired bootstrap at the series level. The micro interval recomputes the
+    # pooled ratio in every resample, exactly matching the leaderboard WAPE
+    # estimand; the macro interval separately weights each series equally.
     per = pd.DataFrame(per_series_rows)
-    avg = per.groupby(["id", "horizon", "model"], as_index=False).series_wape.mean()
-    pivot = avg.pivot(index=["id", "horizon"], columns="model", values="series_wape")
     boot_rows = []
     for horizon in HORIZONS:
-        ph = pivot.xs(horizon, level="horizon")
+        ph = per[per.horizon == horizon].pivot(
+            index="id", columns="model", values="predicted_total"
+        )
+        base = per[per.horizon == horizon].drop_duplicates("id").set_index("id")
+        ids = ph.index.intersection(base.index)
+        ph = ph.loc[ids]
+        actual = base.loc[ids, "actual_total"].to_numpy(float)
+        valid_actual = actual > 0
+        ph = ph.loc[valid_actual]
+        actual = actual[valid_actual]
+        if len(actual) == 0:
+            continue
+        rng = np.random.default_rng(SEED + horizon)
+        draws = rng.integers(0, len(actual), size=(5000, len(actual)))
         for candidate in model_names:
             for reference in ("Moving_average_7", "Seasonal_naive"):
                 if candidate not in ph or reference not in ph:
                     continue
-                delta = (ph[candidate] - ph[reference]).dropna().to_numpy(float)
-                mean, lo, hi, p = bootstrap_delta(delta, seed=SEED + horizon)
+                cp = ph[candidate].to_numpy(float)
+                rp = ph[reference].to_numpy(float)
+                c_err = np.abs(actual - cp)
+                r_err = np.abs(actual - rp)
+                observed_micro = (c_err.sum() - r_err.sum()) / actual.sum()
+                sampled_denom = actual[draws].sum(axis=1)
+                micro_draws = (
+                    c_err[draws].sum(axis=1) / np.maximum(sampled_denom, 1e-9)
+                    - r_err[draws].sum(axis=1) / np.maximum(sampled_denom, 1e-9)
+                )
+                micro_low, micro_high = np.quantile(micro_draws, [.025, .975])
+                micro_p = min(1.0, 2 * min(
+                    (1 + np.count_nonzero(micro_draws <= 0)) / 5001,
+                    (1 + np.count_nonzero(micro_draws >= 0)) / 5001,
+                ))
+                c_series = c_err / actual
+                r_series = r_err / actual
+                macro_delta = c_series - r_series
+                macro_mean, macro_low, macro_high, macro_p = bootstrap_delta(
+                    macro_delta, seed=SEED + horizon, draws=5000
+                )
                 boot_rows.append({
                     "horizon": horizon, "candidate": candidate, "reference": reference,
-                    "series_count": len(delta), "mean_per_series_cumulative_WAPE_delta_pp": mean * 100,
-                    "ci_95_low_pp": lo * 100, "ci_95_high_pp": hi * 100,
-                    "bootstrap_sign_p_two_sided": p,
-                    "interpretation": "negative delta favours candidate; same cumulative-total estimand as leaderboard",
+                    "series_count": len(actual),
+                    "micro_cumulative_WAPE_delta_pp": observed_micro * 100,
+                    "micro_ci_95_low_pp": float(micro_low * 100),
+                    "micro_ci_95_high_pp": float(micro_high * 100),
+                    "micro_bootstrap_p_two_sided": float(micro_p),
+                    "macro_per_series_WAPE_delta_pp": macro_mean * 100,
+                    "macro_ci_95_low_pp": macro_low * 100,
+                    "macro_ci_95_high_pp": macro_high * 100,
+                    "macro_bootstrap_p_two_sided": macro_p,
+                    "interpretation": "negative delta favours candidate; micro bootstrap matches pooled leaderboard WAPE",
                 })
     pd.DataFrame(boot_rows).to_csv(OUT / "paired_series_bootstrap_cumulative.csv", index=False)
 
