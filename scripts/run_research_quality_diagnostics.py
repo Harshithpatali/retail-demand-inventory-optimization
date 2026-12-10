@@ -138,7 +138,7 @@ def build_model_diagnostics(folds):
                     "p90_series_WAPE": float(valid.series_wape.quantile(.90)) if len(valid) else np.nan,
                     "mean_actual_total": float(g.actual_total.mean()),
                 })
-            for (segment_type, segment), g in d.melt(
+            for (segment_type, segment, model), g in d.melt(
                 id_vars=["id", "model", "actual_total", "predicted_total",
                          "absolute_total_error", "series_wape", "pattern",
                          "historical_volume_segment"],
@@ -148,7 +148,7 @@ def build_model_diagnostics(folds):
                 valid = g.dropna(subset=["series_wape"])
                 segment_rows.append({
                     "fold": fold["fold"], "origin": fold["origin"], "horizon": horizon,
-                    "segment_type": segment_type, "segment": segment, "model": g.model.iloc[0],
+                    "segment_type": segment_type, "segment": segment, "model": model,
                     "series_count": int(len(g)),
                     "micro_cumulative_WAPE": float(g.absolute_total_error.sum() /
                                                    max(g.actual_total.sum(), 1e-9)),
@@ -156,10 +156,8 @@ def build_model_diagnostics(folds):
                     "aggregate_bias": float((g.predicted_total.sum() - g.actual_total.sum()) /
                                             max(g.actual_total.sum(), 1e-9)),
                 })
-            winner_micro = d.groupby("model").apply(
-                lambda g: g.absolute_total_error.sum() / max(g.actual_total.sum(), 1e-9),
-                include_groups=False,
-            ).sort_values()
+            winner_micro = (d.groupby("model").absolute_total_error.sum() /
+                            d.groupby("model").actual_total.sum().clip(lower=1e-9)).sort_values()
             winner_macro = d.groupby("model").series_wape.mean().sort_values()
             stability_rows.append({
                 "fold": fold["fold"], "origin": fold["origin"], "horizon": horizon,
