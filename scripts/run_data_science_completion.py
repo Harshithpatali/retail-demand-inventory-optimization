@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 from lightgbm import LGBMRegressor, LGBMClassifier
 from catboost import CatBoostRegressor
+import shap
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import HistGradientBoostingRegressor
@@ -197,6 +198,18 @@ def main():
         test_dates = dates[origin_idx:origin_idx+h]
         test = frame[frame.date.isin(test_dates)].copy()
         models = fit_models(train)
+        if fold == n_origins:
+            explain_sample = train.sample(n=min(1500, len(train)), random_state=SEED)
+            explainer = shap.TreeExplainer(models["LightGBM_squared_error"])
+            shap_values = explainer.shap_values(
+                explain_sample[MODEL_FEATURES].replace([np.inf,-np.inf],np.nan).fillna(0)
+            )
+            pd.DataFrame({
+                "feature": MODEL_FEATURES,
+                "mean_abs_shap": np.abs(np.asarray(shap_values)).mean(axis=0),
+            }).sort_values("mean_abs_shap", ascending=False).to_csv(
+                OUT/"shap_global_feature_importance.csv",index=False)
+            del explainer, shap_values, explain_sample
         per_model = {name: [] for name in models}
         baseline_preds = {name: [] for name in ("Naive","Seasonal_naive","Moving_average_7","Croston_SBA","TSB","ADIDA")}
         actuals = []
@@ -263,8 +276,36 @@ def main():
                        "The panel may be selected and is not asserted to represent all M5 series.",
                        "Future price, event and promotion covariates are not projected."],
     },indent=2))
-    # Residual/segment diagnostics on the latest fixed-origin fold, model agnostic
-    # summary is intentionally separate from the model-selection table.
+    # Residual diagnostics: autocorrelation is calculated within each SKU series,
+    # never across concatenated series boundaries.
+    latest = pred_rows[-1]
+    residual_rows = []
+    segment_rows = []
+    for model_name in sorted(latest["series"][0]["predictions"]):
+        residual_series = [np.asarray(s["actual"],float)-np.asarray(s["predictions"][model_name],float)
+                           for s in latest["series"]]
+        residual = np.concatenate(residual_series)
+        acf = [pd.Series(x).autocorr(lag=1) for x in residual_series if len(x)>2]
+        residual_rows.append({"model":model_name,"mean_residual":float(residual.mean()),
+            "residual_std":float(residual.std()),
+            "mean_within_series_lag1_autocorrelation":float(np.nanmean(acf)) if acf else np.nan,
+            "underforecast_fraction":float((residual>0).mean()),
+            "overforecast_fraction":float((residual<0).mean())})
+        per_series=[]
+        for s in latest["series"]:
+            a=np.asarray(s["actual"],float); p=np.asarray(s["predictions"][model_name],float)
+            per_series.append({"actual_total":float(a.sum()),"forecast_total":float(p.sum()),
+                               "absolute_error":float(np.abs(a-p).sum())})
+        seg=pd.DataFrame(per_series)
+        seg["demand_segment"]=pd.qcut(seg.actual_total.rank(method="first"),q=3,
+                                       labels=["low","medium","high"])
+        for label,g in seg.groupby("demand_segment",observed=True):
+            segment_rows.append({"model":model_name,"demand_segment":str(label),
+                "series_count":int(len(g)),
+                "WAPE":float(g.absolute_error.sum()/max(g.actual_total.sum(),1e-9)),
+                "aggregate_bias":float((g.forecast_total-g.actual_total).sum()/max(g.actual_total.sum(),1e-9))})
+    pd.DataFrame(residual_rows).to_csv(OUT/"residual_diagnostics.csv",index=False)
+    pd.DataFrame(segment_rows).to_csv(OUT/"latest_origin_segment_metrics.csv",index=False)
     print(summary.sort_values(["horizon","WAPE"]).to_string(index=False))
 
 if __name__ == "__main__":
