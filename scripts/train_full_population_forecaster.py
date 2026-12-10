@@ -36,8 +36,15 @@ def source_file():
  raise FileNotFoundError("Full M5 sales matrix is missing from data/raw.")
 
 def read_calendar(date_cols):
- c=pd.read_csv(RAW/"calendar.csv").set_index("d").reindex(date_cols).reset_index()
+ # Keep the complete calendar, including the 28 evaluation days that follow
+ # the observed sales matrix. Historical feature construction indexes the
+ # first len(date_cols) rows; future inference uses only calendar-known fields.
+ c=pd.read_csv(RAW/"calendar.csv")
+ c["_day_number"]=c["d"].str.replace("d_","",regex=False).astype(int)
+ c=c.sort_values("_day_number").reset_index(drop=True)
  c["date"]=pd.to_datetime(c["date"])
+ if len(c)<len(date_cols)+H:
+  raise ValueError("Calendar does not contain the 28 future forecast dates.")
  return c
 
 def build_examples(path,date_cols,cal,origins,out):
@@ -167,8 +174,9 @@ def predict_for_frame(model,frame,mask,levels):
 def predict_future(path,date_cols,cal,model,levels):
  memory_checkpoint("before_future_inference")
  maps={c:{v:i for i,v in enumerate(vals)} for c,vals in levels.items()}
- last=pd.to_datetime(cal.iloc[-1].date)
- dates=pd.date_range(last+pd.Timedelta(days=1),periods=H)
+ future_calendar=cal.iloc[len(date_cols):len(date_cols)+H].copy()
+ if len(future_calendar)!=H: raise ValueError("Calendar is missing future forecast covariates.")
+ dates=pd.to_datetime(future_calendar["date"]).tolist()
  out=OUT/"forecast_28d_all_series.parquet"; writer=None; count=0
  try:
   for chunk in pd.read_csv(path,usecols=META+date_cols,chunksize=CHUNK):
@@ -188,11 +196,17 @@ def predict_future(path,date_cols,cal,model,levels):
     "zero_frac_90":(hist==0).mean(axis=1),
     "adi_90":np.divide(90,nz,out=np.full(n,90,dtype=np.float32),where=nz>0),
     "cv2_90":np.divide(hist.std(axis=1),mean,out=np.zeros(n,dtype=np.float32),where=mean>0)**2})
-   for h,dt in enumerate(dates,1):
+   for h,cr in enumerate(future_calendar.itertuples(index=False),1):
+    dt=pd.to_datetime(cr.date)
     X=base.copy()
     X["horizon"]=h; X["day_of_week"]=((dt.dayofweek+1)%7)+1
     X["month"]=dt.month; X["is_weekend"]=int(dt.dayofweek>=5)
-    X["event_flag"]=0; X["snap_flag"]=0
+    X["event_flag"]=int(pd.notna(cr.event_name_1) or pd.notna(cr.event_name_2))
+    snap=np.zeros(n,dtype=np.int8)
+    for st in ("CA","TX","WI"):
+     if st in maps["state_id"]:
+      snap[chunk.state_id.astype(str).to_numpy()==st]=int(getattr(cr,"snap_"+st,0) or 0)
+    X["snap_flag"]=snap
     category_sizes={"item_code":len(levels["item_id"]),"store_code":len(levels["store_id"]),
      "dept_code":len(levels["dept_id"]),"cat_code":len(levels["cat_id"]),
      "state_code":len(levels["state_id"])}
@@ -282,7 +296,7 @@ def main():
  gc.collect()
  memory_checkpoint("after_selected_test_evaluation")
  predict_future(path,dates,cal,final,levels)
- last=pd.to_datetime(cal.iloc[-1].date)
+ last=pd.to_datetime(cal.iloc[n-1].date)
  metadata={"model":"Global LightGBM Poisson regressor","population_series":count,
   "horizon_days":H,"training_origins":train_origins,"validation_origin":val_origin,
   "test_origin":test_origin,"production_training_origins":origins,
@@ -293,7 +307,7 @@ def main():
   "training_sampling":"Compared 25%, 50%, 75%, and 100% stable-hash series samples on identical validation origins; selected using WAPE plus bias penalty. Test origin evaluated only after selection.",
   "selected_training_sample_pct":best_pct,"training_sample_comparison":comparison,
   "training_feature_rows_in_memory":int(train_mask.sum()),
-  "features":FEATURES,"future_covariates":"weekday/month known; future events and SNAP unavailable and set to zero",
+  "features":FEATURES,"future_covariates":"weekday/month/event/SNAP values read from the M5 calendar for the forecast dates; future sell prices are not projected",
   "limitations":"M5 records sales, not latent unconstrained demand; zeros may include stockouts. Future price/event/SNAP values are unavailable beyond the source calendar."}
  (OUT/"forecast_run_metadata.json").write_text(json.dumps(metadata,indent=2))
  examples.unlink(missing_ok=True)
