@@ -67,6 +67,7 @@ jobs:
             "fixed_origin_metadata.json",
             "residual_diagnostics.csv",
             "latest_origin_segment_metrics.csv",
+            "shap_global_feature_importance.csv",
             "fixed_origin_interval_diagnostics.csv",
             "fixed_origin_inventory_replay_by_series.csv",
             "fixed_origin_inventory_replay_summary.csv",
