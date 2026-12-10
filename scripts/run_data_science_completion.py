@@ -200,6 +200,7 @@ def main():
         per_model = {name: [] for name in models}
         baseline_preds = {name: [] for name in ("Naive","Seasonal_naive","Moving_average_7","Croston_SBA","TSB","ADIDA")}
         actuals = []
+        series_records = []
         for sid, group in train.groupby("id", sort=False, observed=True):
             hist_frame = group.sort_values("date")
             hist = hist_frame.demand.to_numpy(float)
@@ -209,16 +210,23 @@ def main():
                 continue
             y = future.demand.to_numpy(float)
             actuals.extend(y.tolist())
+            one_series = {"id": str(sid), "actual": y.tolist(), "predictions": {}}
             for name, model in models.items():
-                per_model[name].extend(recursive_forecast(model,name,hist,static,test_dates).tolist())
-            baseline_preds["Naive"].extend([hist[-1]]*h)
-            baseline_preds["Seasonal_naive"].extend([hist[-7+(i%7)] for i in range(h)])
-            baseline_preds["Moving_average_7"].extend([float(np.mean(hist[-7:]))]*h)
-            baseline_preds["Croston_SBA"].extend([croston(hist,sba=True)]*h)
-            baseline_preds["TSB"].extend([tsb(hist)]*h)
-            baseline_preds["ADIDA"].extend(adida(hist,h).tolist())
-            if sid == group.id.iloc[0]:
-                pass
+                values = recursive_forecast(model,name,hist,static,test_dates)
+                per_model[name].extend(values.tolist())
+                one_series["predictions"][name] = values.tolist()
+            baseline_values = {
+                "Naive": np.full(h, hist[-1]),
+                "Seasonal_naive": np.asarray([hist[-7+(i%7)] for i in range(h)]),
+                "Moving_average_7": np.full(h, float(np.mean(hist[-7:]))),
+                "Croston_SBA": np.full(h, croston(hist,sba=True)),
+                "TSB": np.full(h, tsb(hist)),
+                "ADIDA": adida(hist,h),
+            }
+            for name, values in baseline_values.items():
+                baseline_preds[name].extend(values.tolist())
+                one_series["predictions"][name] = values.tolist()
+            series_records.append(one_series)
         y_all = np.asarray(actuals,float)
         if len(y_all)==0:
             raise RuntimeError(f"No complete series in fold {fold}.")
@@ -234,12 +242,12 @@ def main():
                 chunks_p=p.reshape(-1,h)[:,:horizon].sum(axis=1)
                 all_rows.append({"fold":fold,"origin":str(origin.date()),**metric_row(name,horizon,chunks_y,chunks_p)})
         # Keep fold-level prediction distribution for interval and segment work.
-        pred_rows.append({"fold":fold,"origin":str(origin.date()),"actual":y_all.tolist(),
-                          "predictions":{k:np.asarray(v,float).tolist() for k,v in {**per_model,**baseline_preds}.items()}})
+        pred_rows.append({"fold":fold,"origin":str(origin.date()),"series":series_records})
         print(f"Fixed-origin fold {fold}/{n_origins}: origin={origin.date()} train_rows={len(train):,} scored={len(y_all):,}")
         del models, train, test
         gc.collect()
     metrics = pd.DataFrame(all_rows)
+    (OUT/"fixed_origin_predictions.json").write_text(json.dumps(pred_rows, separators=(",",":")))
     metrics.to_csv(OUT/"fixed_origin_metrics_by_fold.csv",index=False)
     summary = metrics.groupby(["model","horizon"],as_index=False).agg(
         MAE=("MAE","mean"),RMSE=("RMSE","mean"),WAPE=("WAPE","mean"),
