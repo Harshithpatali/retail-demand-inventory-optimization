@@ -213,6 +213,21 @@ These are empirical historical coverage measurements, not guarantees under tempo
 
 Detailed tables and the generated report are available in the [Data Science completion workflow](https://github.com/Harshithpatali/retail-demand-inventory-optimization/actions/workflows/data-science-completion.yml).
 
+### Expanded research track
+
+The [expanded-research workflow](https://github.com/Harshithpatali/retail-demand-inventory-optimization/actions/workflows/expanded-research.yml) extends the evidence in separate, explicitly scoped experiments:
+
+- Full-population EDA and global 28-day forecasting across all 30,490 M5 item-store series.
+- Eight rolling refit origins for the detailed curated 200-series panel.
+- A leakage/lineage audit and ablation of future-known calendar event and SNAP features. Future sell prices are excluded unless their availability at each origin can be established.
+- Synthetic sales-censoring stress tests. These are not actual stockout labels and do not recover latent demand.
+- Inventory cost/service sensitivity under hypothetical cost assumptions.
+- A prospective operational validation protocol defining the inventory, replenishment and cost data required before claiming realized savings.
+
+The workflow downloads the original M5 archive from Cloudflare R2, so this research path does not depend on the paused Supabase Storage project. Outputs and SHA-256 publication manifest are written to the `m5-retail-analytics` bucket under `reports/research_expansion/`.
+
+**Evidence boundary:** the full-population forecast is evaluated on its documented test origin. The expanded rolling-origin, covariate, synthetic censoring and inventory experiments remain on the 200-series detailed panel. Actual stockout reconstruction and realized retailer savings remain unproven without operational data. The Streamlit dashboard is not modified.
+
 ## Inventory assumptions and policy
 
 The inventory layer translates demand forecasts into a periodic-review target over the **protection period = lead time + review period**. It is a simulation and planning demonstration, not a connection to a retailer's ERP or actual procurement process.
