@@ -15,7 +15,7 @@ permissions:
   contents: read
 concurrency:
   group: data-science-completion
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   research:
     runs-on: ubuntu-latest
