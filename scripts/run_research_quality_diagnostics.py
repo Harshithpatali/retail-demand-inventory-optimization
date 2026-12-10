@@ -559,11 +559,14 @@ def main():
     models = build_model_diagnostics(folds)
     build_residual_quantile_intervals(folds, models)
     build_inventory_tuning(folds, models)
-    print("Research-quality diagnostics completed.")
-    print(pd.read_csv(OUT / "paired_series_bootstrap_cumulative.csv").query(
+    bootstrap_summary = pd.read_csv(OUT / "paired_series_bootstrap_cumulative.csv").query(
         "horizon == 28 and reference == 'Seasonal_naive'"
-    ).sort_values("mean_per_series_cumulative_WAPE_delta_pp").to_string(index=False))
+    )
+    print(bootstrap_summary.sort_values(
+        "macro_mean_per_series_WAPE_delta_pp"
+    ).to_string(index=False))
     print(pd.read_csv(OUT / "fixed_origin_inventory_replay_summary.csv").to_string(index=False))
+    print("Research-quality diagnostics completed.")
 
 
 if __name__ == "__main__":
