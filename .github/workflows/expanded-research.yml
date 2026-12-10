@@ -55,7 +55,7 @@ jobs:
           if not p.exists():
               raise SystemExit("M5 sales matrix is missing.")
           head = pd.read_csv(p, nrows=0)
-          n = sum(1 for _ in pd.read_csv(p, usecols=["id"], chunksize=5000))
+          n = sum(len(chunk) for chunk in pd.read_csv(p, usecols=["id"], chunksize=5000))
           if n != 30490:
               raise SystemExit(f"Expected 30,490 series, found {n}.")
           if len([c for c in head.columns if c.startswith("d_")]) < 1900:
