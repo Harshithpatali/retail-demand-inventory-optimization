@@ -46,6 +46,37 @@ def main():
                 "mean_interval_width":float(np.mean(widths)),
                 "calibration_origins":len(calibration),"evaluation_origin":final["origin"],
                 "calibration_unit":"absolute residuals pooled across prior fixed-origin folds by horizon day"})
+    # Native P10/P90 quantile forecasts, then horizon-day residual calibration
+    # using only earlier rolling origins. The calibration correction is evaluated
+    # once on the final untouched origin.
+    if "LightGBM_quantile_p10" in model_names and "LightGBM_quantile_p90" in model_names:
+        for nominal in (0.80,0.90):
+            tail=(1-nominal)/2
+            lower_scores={d:[] for d in range(28)}
+            upper_scores={d:[] for d in range(28)}
+            for fold in calibration:
+                for s in fold["series"]:
+                    a=np.asarray(s["actual"],float)
+                    lo=np.asarray(s["predictions"]["LightGBM_quantile_p10"],float)
+                    hi=np.asarray(s["predictions"]["LightGBM_quantile_p90"],float)
+                    for d in range(min(28,len(a))):
+                        lower_scores[d].append(a[d]-lo[d])
+                        upper_scores[d].append(a[d]-hi[d])
+            covered=[]; widths=[]
+            for s in final["series"]:
+                a=np.asarray(s["actual"],float)
+                lo=np.asarray(s["predictions"]["LightGBM_quantile_p10"],float)
+                hi=np.asarray(s["predictions"]["LightGBM_quantile_p90"],float)
+                for d in range(min(28,len(a))):
+                    lo_adj=lo[d]+qscore(lower_scores[d],tail)
+                    hi_adj=hi[d]+qscore(upper_scores[d],1-tail)
+                    lo_adj=max(0.0,lo_adj); hi_adj=max(lo_adj,hi_adj)
+                    covered.append(lo_adj<=a[d]<=hi_adj); widths.append(hi_adj-lo_adj)
+            interval_rows.append({"model":"LightGBM_quantile_calibrated","nominal_coverage":nominal,
+                "empirical_coverage":float(np.mean(covered)),
+                "mean_interval_width":float(np.mean(widths)),
+                "calibration_origins":len(calibration),"evaluation_origin":final["origin"],
+                "calibration_unit":"asymmetric lower/upper residual corrections by forecast day"})
     pd.DataFrame(interval_rows).to_csv(OUT/"fixed_origin_interval_diagnostics.csv",index=False)
 
     # Policy selection is performed using calibration folds only; final fold is
