@@ -243,7 +243,7 @@ def main():
             positive_hist = hist_tail[hist_tail > 0]
             hist_mean = float(np.mean(hist_tail)) if len(hist_tail) else 0.0
             hist_std = float(np.std(hist_tail, ddof=1)) if len(hist_tail) > 1 else 0.0
-            hist_adi = float(len(hist_tail) / len(positive_hist)) if len(positive_hist) else float("inf")
+            hist_adi = float(len(hist_tail) / len(positive_hist)) if len(positive_hist) else float(len(hist_tail) + 1)
             positive_mean = float(positive_hist.mean()) if len(positive_hist) else 0.0
             hist_cv2 = float((positive_hist.std(ddof=1) / positive_mean) ** 2) if len(positive_hist) > 1 and positive_mean > 0 else 0.0
             one_series = {
