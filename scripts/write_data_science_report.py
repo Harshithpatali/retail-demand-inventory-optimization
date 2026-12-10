@@ -26,7 +26,7 @@ def main():
     residual = pd.read_csv(OUT / "residual_diagnostics.csv")
 
     paired_28 = paired[paired.horizon == 28].sort_values(
-        ["reference", "mean_per_series_cumulative_WAPE_delta_pp"]
+        ["reference", "micro_fold_average_WAPE_delta_pp"]
     )
     consistency_28 = consistency[consistency.horizon == 28].sort_values(
         ["fold", "micro_cumulative_WAPE"]
