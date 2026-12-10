@@ -197,10 +197,9 @@ def build_model_diagnostics(folds):
                 mg = fg[fg.model == model].set_index("id").reindex(series_ids)
                 error_matrices[model][fi] = mg.absolute_total_error.fillna(0).to_numpy(float)
                 wape_matrices[model][fi] = mg.series_wape.to_numpy(float)
-        valid_ids = np.all(actual_matrix > 0, axis=0)
-        actual_matrix = actual_matrix[:, valid_ids]
-        error_matrices = {m: x[:, valid_ids] for m, x in error_matrices.items()}
-        wape_matrices = {m: x[:, valid_ids] for m, x in wape_matrices.items()}
+        # Keep zero-total series in the micro bootstrap: their forecast errors
+        # contribute to the WAPE numerator even though their individual WAPE
+        # is undefined. Macro calculations below omit only undefined series.
         n_series = actual_matrix.shape[1]
         if n_series == 0:
             continue
