@@ -171,63 +171,78 @@ def build_model_diagnostics(folds):
     pd.DataFrame(per_series_rows).to_csv(OUT / "per_series_cumulative_metrics.csv", index=False)
     pd.DataFrame(stability_rows).to_csv(OUT / "model_selection_stability.csv", index=False)
 
-    # Paired bootstrap at the series level. The micro interval recomputes the
-    # pooled ratio in every resample, exactly matching the leaderboard WAPE
-    # estimand; the macro interval separately weights each series equally.
+    # Paired cluster bootstrap over item-store series. Each bootstrap draw
+    # recomputes the micro WAPE difference within each origin and then averages
+    # origins, exactly matching fixed_origin_model_comparison.csv.
     per = pd.DataFrame(per_series_rows)
     boot_rows = []
     for horizon in HORIZONS:
-        ph = per[per.horizon == horizon].pivot(
-            index="id", columns="model", values="predicted_total"
-        )
-        base = per[per.horizon == horizon].drop_duplicates("id").set_index("id")
-        ids = ph.index.intersection(base.index)
-        ph = ph.loc[ids]
-        actual = base.loc[ids, "actual_total"].to_numpy(float)
-        valid_actual = actual > 0
-        ph = ph.loc[valid_actual]
-        actual = actual[valid_actual]
-        if len(actual) == 0:
+        hdf = per[per.horizon == horizon]
+        fold_ids = sorted(hdf.fold.unique())
+        series_ids = sorted(hdf.id.unique())
+        actual_matrix = np.zeros((len(fold_ids), len(series_ids)), dtype=float)
+        error_matrices = {
+            model: np.zeros((len(fold_ids), len(series_ids)), dtype=float)
+            for model in model_names
+        }
+        wape_matrices = {
+            model: np.full((len(fold_ids), len(series_ids)), np.nan, dtype=float)
+            for model in model_names
+        }
+        for fi, fold_id in enumerate(fold_ids):
+            fg = hdf[hdf.fold == fold_id]
+            base = fg.drop_duplicates("id").set_index("id").reindex(series_ids)
+            actual_matrix[fi] = base.actual_total.to_numpy(float)
+            for model in model_names:
+                mg = fg[fg.model == model].set_index("id").reindex(series_ids)
+                error_matrices[model][fi] = mg.absolute_total_error.fillna(0).to_numpy(float)
+                wape_matrices[model][fi] = mg.series_wape.to_numpy(float)
+        valid_ids = np.all(actual_matrix > 0, axis=0)
+        actual_matrix = actual_matrix[:, valid_ids]
+        error_matrices = {m: x[:, valid_ids] for m, x in error_matrices.items()}
+        wape_matrices = {m: x[:, valid_ids] for m, x in wape_matrices.items()}
+        n_series = actual_matrix.shape[1]
+        if n_series == 0:
             continue
         rng = np.random.default_rng(SEED + horizon)
-        draws = rng.integers(0, len(actual), size=(5000, len(actual)))
+        draws = rng.integers(0, n_series, size=(5000, n_series))
         for candidate in model_names:
             for reference in ("Moving_average_7", "Seasonal_naive"):
-                if candidate not in ph or reference not in ph:
+                if candidate not in error_matrices or reference not in error_matrices:
                     continue
-                cp = ph[candidate].to_numpy(float)
-                rp = ph[reference].to_numpy(float)
-                c_err = np.abs(actual - cp)
-                r_err = np.abs(actual - rp)
-                observed_micro = (c_err.sum() - r_err.sum()) / actual.sum()
-                sampled_denom = actual[draws].sum(axis=1)
-                micro_draws = (
-                    c_err[draws].sum(axis=1) / np.maximum(sampled_denom, 1e-9)
-                    - r_err[draws].sum(axis=1) / np.maximum(sampled_denom, 1e-9)
-                )
+                observed_micro = float(np.mean([
+                    error_matrices[candidate][fi].sum() / max(actual_matrix[fi].sum(), 1e-9)
+                    - error_matrices[reference][fi].sum() / max(actual_matrix[fi].sum(), 1e-9)
+                    for fi in range(len(fold_ids))
+                ]))
+                sampled_denom = actual_matrix[:, draws].sum(axis=2)
+                cand_draw = error_matrices[candidate][:, draws].sum(axis=2) / np.maximum(sampled_denom, 1e-9)
+                ref_draw = error_matrices[reference][:, draws].sum(axis=2) / np.maximum(sampled_denom, 1e-9)
+                micro_draws = (cand_draw - ref_draw).mean(axis=0)
                 micro_low, micro_high = np.quantile(micro_draws, [.025, .975])
                 micro_p = min(1.0, 2 * min(
                     (1 + np.count_nonzero(micro_draws <= 0)) / 5001,
                     (1 + np.count_nonzero(micro_draws >= 0)) / 5001,
                 ))
-                c_series = c_err / actual
-                r_series = r_err / actual
-                macro_delta = c_series - r_series
+                candidate_macro = np.nanmean(wape_matrices[candidate], axis=0)
+                reference_macro = np.nanmean(wape_matrices[reference], axis=0)
+                macro_delta = candidate_macro - reference_macro
+                macro_delta = macro_delta[np.isfinite(macro_delta)]
                 macro_mean, macro_low, macro_high, macro_p = bootstrap_delta(
                     macro_delta, seed=SEED + horizon, draws=5000
                 )
                 boot_rows.append({
                     "horizon": horizon, "candidate": candidate, "reference": reference,
-                    "series_count": len(actual),
-                    "micro_cumulative_WAPE_delta_pp": observed_micro * 100,
+                    "series_count": n_series, "origins": len(fold_ids),
+                    "micro_fold_average_WAPE_delta_pp": observed_micro * 100,
                     "micro_ci_95_low_pp": float(micro_low * 100),
                     "micro_ci_95_high_pp": float(micro_high * 100),
                     "micro_bootstrap_p_two_sided": float(micro_p),
-                    "macro_per_series_WAPE_delta_pp": macro_mean * 100,
+                    "macro_mean_per_series_WAPE_delta_pp": macro_mean * 100,
                     "macro_ci_95_low_pp": macro_low * 100,
                     "macro_ci_95_high_pp": macro_high * 100,
                     "macro_bootstrap_p_two_sided": macro_p,
-                    "interpretation": "negative delta favours candidate; micro bootstrap matches pooled leaderboard WAPE",
+                    "interpretation": "negative delta favours candidate; micro bootstrap reproduces mean fold-level pooled WAPE",
                 })
     pd.DataFrame(boot_rows).to_csv(OUT / "paired_series_bootstrap_cumulative.csv", index=False)
 
