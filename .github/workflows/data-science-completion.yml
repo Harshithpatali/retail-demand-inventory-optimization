@@ -37,7 +37,7 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: m5-retail-analytics
-          R2_FEATURES_KEY: processed/forecast_features.parquet
+          R2_FEATURES_KEY: processed/processed/forecast_features.parquet
         run: python -m scripts.download_forecast_features_from_r2
       - name: Validate research panel scope
         run: |
