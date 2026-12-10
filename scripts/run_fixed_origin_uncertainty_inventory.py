@@ -23,6 +23,7 @@ def main():
     calibration=folds[:-1]
     final=folds[-1]
     model_names=sorted(final["series"][0]["predictions"])
+    point_model_names=[m for m in model_names if not ("quantile_p10" in m or "quantile_p90" in m)]
     interval_rows=[]
     for model in model_names:
         for nominal in (0.80,0.90,0.95):
@@ -92,7 +93,7 @@ def main():
         # Select point forecaster from prior-fold WAPE for this series where possible.
         scores={}
         prior_by_id={f["fold"]: next((x for x in f["series"] if x["id"]==s["id"]),None) for f in calibration}
-        for model in model_names:
+        for model in point_model_names:
             errors=[]
             for old in prior_by_id.values():
                 if old is not None:
