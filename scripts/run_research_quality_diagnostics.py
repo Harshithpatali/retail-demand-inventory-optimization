@@ -138,24 +138,22 @@ def build_model_diagnostics(folds):
                     "p90_series_WAPE": float(valid.series_wape.quantile(.90)) if len(valid) else np.nan,
                     "mean_actual_total": float(g.actual_total.mean()),
                 })
-            for (segment_type, segment, model), g in d.melt(
-                id_vars=["id", "model", "actual_total", "predicted_total",
-                         "absolute_total_error", "series_wape", "pattern",
-                         "historical_volume_segment"],
-                value_vars=["pattern", "historical_volume_segment"],
-                var_name="segment_type", value_name="segment",
-            ).groupby(["segment_type", "segment", "model"]):
-                valid = g.dropna(subset=["series_wape"])
-                segment_rows.append({
-                    "fold": fold["fold"], "origin": fold["origin"], "horizon": horizon,
-                    "segment_type": segment_type, "segment": segment, "model": model,
-                    "series_count": int(len(g)),
-                    "micro_cumulative_WAPE": float(g.absolute_total_error.sum() /
-                                                   max(g.actual_total.sum(), 1e-9)),
-                    "macro_cumulative_WAPE": float(valid.series_wape.mean()) if len(valid) else np.nan,
-                    "aggregate_bias": float((g.predicted_total.sum() - g.actual_total.sum()) /
-                                            max(g.actual_total.sum(), 1e-9)),
-                })
+            for segment_type, segment_col in (
+                ("historical_demand_pattern", "pattern"),
+                ("historical_volume", "historical_volume_segment"),
+            ):
+                for (segment, model), g in d.groupby([segment_col, "model"]):
+                    valid = g.dropna(subset=["series_wape"])
+                    segment_rows.append({
+                        "fold": fold["fold"], "origin": fold["origin"], "horizon": horizon,
+                        "segment_type": segment_type, "segment": segment, "model": model,
+                        "series_count": int(len(g)),
+                        "micro_cumulative_WAPE": float(g.absolute_total_error.sum() /
+                                                       max(g.actual_total.sum(), 1e-9)),
+                        "macro_cumulative_WAPE": float(valid.series_wape.mean()) if len(valid) else np.nan,
+                        "aggregate_bias": float((g.predicted_total.sum() - g.actual_total.sum()) /
+                                                max(g.actual_total.sum(), 1e-9)),
+                    })
             winner_micro = (d.groupby("model").absolute_total_error.sum() /
                             d.groupby("model").actual_total.sum().clip(lower=1e-9)).sort_values()
             winner_macro = d.groupby("model").series_wape.mean().sort_values()
@@ -293,12 +291,15 @@ def build_residual_quantile_intervals(folds, model_names):
             OUT / "fixed_origin_interval_diagnostics.csv", index=False)
 
 
-def select_series_model(series_id, candidate_folds, model_names):
+def select_series_model(series_id, candidate_folds, model_names, series_by_fold=None):
     scores = {}
     for model in model_names:
         errors = []
         for fold in candidate_folds:
-            s = next((x for x in fold["series"] if x["id"] == series_id), None)
+            if series_by_fold is not None:
+                s = series_by_fold.get(fold["fold"], {}).get(series_id)
+            else:
+                s = next((x for x in fold["series"] if x["id"] == series_id), None)
             if s is None:
                 continue
             a, p = cumulative_error(s, model, 28)
@@ -313,6 +314,7 @@ def build_inventory_tuning(folds, model_names):
     dev, final = folds[:-1], folds[-1]
     usable = [m for m in model_names if m in POINT_MODELS]
     usable = [m for m in usable if m not in ("ADIDA", "Croston_SBA")]
+    series_by_fold = {f["fold"]: {s["id"]: s for s in f["series"]} for f in folds}
     lead_grid, review_grid, service_grid = (1, 3, 7), (1, 3, 7), (.80, .90, .95)
     scenarios = {
         "holding_emphasis": {"holding": .10, "ordering": 5.0, "stockout": 1.0},
@@ -321,7 +323,7 @@ def build_inventory_tuning(folds, model_names):
     }
 
     def make_selection(train_folds, series_id):
-        return select_series_model(series_id, train_folds, usable)
+        return select_series_model(series_id, train_folds, usable, series_by_fold)
 
     safety_cache = {}
     def safety_for(series, model, train_folds, protection, service):
@@ -333,7 +335,7 @@ def build_inventory_tuning(folds, model_names):
             all_residuals = []
             for fold in train_folds:
                 for old in fold["series"]:
-                    old_model = select_series_model(old["id"], train_folds, usable)
+                    old_model = select_series_model(old["id"], train_folds, usable, series_by_fold)
                     a, p = cumulative_error(old, old_model, protection)
                     residual = a - p
                     pools.setdefault(demand_pattern(old), []).append(residual)
