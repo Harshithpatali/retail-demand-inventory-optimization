@@ -1,0 +1,95 @@
+name: data-science-completion
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/run_data_science_completion.py"
+      - "scripts/run_fixed_origin_uncertainty_inventory.py"
+      - "scripts/download_forecast_features_from_r2.py"
+      - "scripts/upload_data_science_reports_to_r2.py"
+      - "requirements-dev.txt"
+      - ".github/workflows/data-science-completion.yml"
+permissions:
+  contents: read
+concurrency:
+  group: data-science-completion
+  cancel-in-progress: false
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install data science dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+      - name: Download curated M5 feature panel from Cloudflare R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: m5-retail-analytics
+          R2_FEATURES_KEY: processed/forecast_features.parquet
+        run: python -m scripts.download_forecast_features_from_r2
+      - name: Validate research panel scope
+        run: |
+          python - <<'PY'
+          import pandas as pd
+          p = "data/processed/forecast_features.parquet"
+          d = pd.read_parquet(p, columns=["id", "date", "demand"])
+          print("Rows:", len(d), "series:", d.id.nunique(),
+                "dates:", d.date.min(), "to", d.date.max())
+          if d.empty or d.id.nunique() < 100:
+              raise SystemExit("R2 feature panel is unexpectedly small.")
+          PY
+      - name: Run fixed-origin multi-horizon model benchmark
+        run: python -m scripts.run_data_science_completion
+      - name: Run uncertainty and untouched inventory replay
+        run: python -m scripts.run_fixed_origin_uncertainty_inventory
+      - name: Verify all research outputs
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import pandas as pd
+          root = Path("reports/data_science_completion")
+          required = [
+            "fixed_origin_metrics_by_fold.csv",
+            "fixed_origin_model_comparison.csv",
+            "fixed_origin_predictions.json",
+            "fixed_origin_metadata.json",
+            "residual_diagnostics.csv",
+            "latest_origin_segment_metrics.csv",
+            "fixed_origin_interval_diagnostics.csv",
+            "fixed_origin_inventory_replay_by_series.csv",
+            "fixed_origin_inventory_replay_summary.csv",
+          ]
+          missing = [x for x in required if not (root/x).is_file() or (root/x).stat().st_size == 0]
+          if missing:
+              raise SystemExit(f"Missing research outputs: {missing}")
+          m = pd.read_csv(root/"fixed_origin_model_comparison.csv")
+          if m.empty or not {1,7,14,28}.issubset(set(m.horizon.astype(int))):
+              raise SystemExit("Expected metrics for cumulative horizons 1, 7, 14 and 28.")
+          print(m.sort_values(["horizon","WAPE"]).to_string(index=False))
+          PY
+      - name: Publish experiment results to R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: m5-retail-analytics
+        run: python -m scripts.upload_data_science_reports_to_r2
+      - name: Upload experiment tables as GitHub artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: retail-demand-data-science-completion
+          path: reports/data_science_completion/
+          if-no-files-found: error
+          retention-days: 90
